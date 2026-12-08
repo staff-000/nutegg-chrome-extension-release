@@ -1611,6 +1611,8 @@ ${refs}` : ""}`;
             type: "function",
             function: { name: b.name, arguments: JSON.stringify(b.input) }
           });
+        else if (b.type === "thinking" || b.type === "redacted_thinking")
+          continue;
         else
           throw new CallError("UNSUPPORTED_RESPONSE", "Unsupported provider content block.");
       }
@@ -1708,7 +1710,7 @@ ${refs}` : ""}`;
       ...protocol === ApiProtocol.Claude ? {
         _nativeStop: data.stop_reason,
         _stopSequence: data.stop_sequence ?? null,
-        _nativeContent: data.content.map(
+        _nativeContent: data.content.filter((b) => b.type === "text" || b.type === "tool_use").map(
           (b) => b.type === "text" ? { type: "text", text: b.text } : { type: "tool_use", id: b.id, name: b.name, input: b.input }
         )
       } : {},
@@ -2932,7 +2934,7 @@ ${refs}` : ""}`;
       "limits": {
         "context": 163840,
         "input": null,
-        "output": 16384,
+        "output": 16e3,
         "contextAccounting": "unknown"
       },
       "modalities": {
@@ -5022,6 +5024,28 @@ ${descText}`.trim();
       this.completion = completion;
     }
   };
+  var fetchWithoutThinkingBlocks = async (input, init) => {
+    const response = await fetch(input, init);
+    if (!response.ok)
+      return response;
+    try {
+      const data = await response.clone().json();
+      if (!Array.isArray(data?.content))
+        return response;
+      const content = data.content.filter(
+        (block) => block?.type !== "thinking" && block?.type !== "redacted_thinking"
+      );
+      if (content.length === data.content.length)
+        return response;
+      return new Response(JSON.stringify({ ...data, content }), {
+        status: response.status,
+        statusText: response.statusText,
+        headers: { "Content-Type": "application/json" }
+      });
+    } catch {
+      return response;
+    }
+  };
   async function chatAI(prompt, maxTokens, config, debugScope, signal) {
     if (config.authMethod !== "apiKey")
       throw new AIError("subscription_requires_obsidian", "Set up an AI API key in Chrome Settings.");
@@ -5037,7 +5061,11 @@ ${descText}`.trim();
               messages: [{ role: Role.User, content: prompt }],
               max_tokens: maxTokens
             },
-            { signal, timeoutMs: 18e4 }
+            {
+              signal,
+              timeoutMs: 18e4,
+              ...config.client.protocol === ApiProtocol.Claude ? { fetch: fetchWithoutThinkingBlocks } : {}
+            }
           );
           recordCacheUsage(response);
           return response.choices[0].message.content || "";
